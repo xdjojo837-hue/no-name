@@ -1,0 +1,6 @@
+{
+  "name": "StudySpace",
+  "description": "Everything you need to study, organized in one space. Homework management, academic calendar, subjects, focus timer, notes, real-time classrooms, analytics, Google Workspace sync, and study AI.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

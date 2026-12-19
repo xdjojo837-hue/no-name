@@ -1,0 +1,682 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared Primitives ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 10 && code.matches('^[A-Z0-9]{6,10}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isGroupMember(groupId) {
+      return isSignedIn() && exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid));
+    }
+
+    function groupMemberRole(groupId) {
+      return get(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)).data.role;
+    }
+
+    function isGroupOwner(groupId) {
+      return isGroupMember(groupId) && groupMemberRole(groupId) == 'owner';
+    }
+
+    function isGroupAdminOrOwner(groupId) {
+      return isGroupMember(groupId) && (groupMemberRole(groupId) == 'owner' || groupMemberRole(groupId) == 'admin');
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidNotificationPrefs(prefs) {
+      return prefs is map
+        && prefs.keys().hasAll(['upcomingDeadlines', 'overdueTasks', 'classroomComments', 'assignedTasks', 'browserNotifications'])
+        && prefs.keys().hasOnly(['upcomingDeadlines', 'overdueTasks', 'classroomComments', 'assignedTasks', 'browserNotifications'])
+        && prefs.upcomingDeadlines is bool
+        && prefs.overdueTasks is bool
+        && prefs.classroomComments is bool
+        && prefs.assignedTasks is bool
+        && prefs.browserNotifications is bool;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'theme', 'language', 'timezone', 'defaultFocusMinutes', 'defaultBreakMinutes', 'notificationPrefs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'theme', 'language', 'timezone', 'defaultFocusMinutes', 'defaultBreakMinutes', 'notificationPrefs', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() <= 200
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.theme is string && data.theme in ['light', 'dark', 'system']
+        && data.language is string && data.language in ['en', 'th']
+        && data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64
+        && data.defaultFocusMinutes is int && data.defaultFocusMinutes >= 1 && data.defaultFocusMinutes <= 180
+        && data.defaultBreakMinutes is int && data.defaultBreakMinutes >= 1 && data.defaultBreakMinutes <= 60
+        && isValidNotificationPrefs(data.notificationPrefs)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserMembership(data, userId, groupId) {
+      return data.keys().hasAll(['userId', 'groupId', 'groupName', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['userId', 'groupId', 'groupName', 'role', 'joinedAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.groupId is string && data.groupId == groupId
+        && data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 120
+        && data.role is string && data.role in ['owner', 'admin', 'member']
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidSubject(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'color', 'icon', 'schedule', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'code', 'teacher', 'color', 'icon', 'description', 'schedule', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && (!('code' in data) || (data.code is string && data.code.size() <= 30))
+        && (!('teacher' in data) || (data.teacher is string && data.teacher.size() <= 100))
+        && data.color is string && data.color.size() == 7 && data.color.matches('^#[0-9A-Fa-f]{6}$')
+        && data.icon is string && data.icon.size() >= 1 && data.icon.size() <= 40
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && data.schedule is list && data.schedule.size() <= 14
+        && (data.schedule.size() == 0 || data.schedule[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'assignmentType', 'dueDate', 'dueTime', 'priority', 'status', 'estimatedMinutes', 'scope', 'attachments', 'subtasks', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'description', 'subjectId', 'assignmentType', 'dueDate', 'dueTime', 'priority', 'status', 'estimatedMinutes', 'scope', 'attachments', 'subtasks', 'completedAt', 'googleTaskId', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('description' in data) || (data.description is string && data.description.size() <= 4000))
+        && (!('subjectId' in data) || (data.subjectId is string && data.subjectId.size() <= 128))
+        && data.assignmentType is string && data.assignmentType in ['homework', 'exam', 'project', 'reading', 'lab', 'other']
+        && data.dueDate is string && data.dueDate.size() <= 10 && data.dueDate.matches('^(|\\d{4}-\\d{2}-\\d{2})$')
+        && data.dueTime is string && data.dueTime.size() <= 5 && data.dueTime.matches('^(|\\d{2}:\\d{2})$')
+        && data.priority is string && data.priority in ['low', 'medium', 'high']
+        && data.status is string && data.status in ['not_started', 'in_progress', 'completed']
+        && data.estimatedMinutes is int && data.estimatedMinutes >= 0 && data.estimatedMinutes <= 10000
+        && data.scope is string && data.scope in ['personal', 'group']
+        && data.attachments is list && data.attachments.size() <= 20
+        && (data.attachments.size() == 0 || data.attachments[0] is map)
+        && data.subtasks is list && data.subtasks.size() <= 50
+        && (data.subtasks.size() == 0 || data.subtasks[0] is map)
+        && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 64))
+        && (!('googleTaskId' in data) || (data.googleTaskId is string && data.googleTaskId.size() <= 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCalendarEvent(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'eventType', 'date', 'startTime', 'endTime', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'description', 'eventType', 'subjectId', 'date', 'startTime', 'endTime', 'location', 'googleEventId', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('description' in data) || (data.description is string && data.description.size() <= 2000))
+        && data.eventType is string && data.eventType in ['exam', 'study', 'personal', 'class', 'deadline']
+        && (!('subjectId' in data) || (data.subjectId is string && data.subjectId.size() <= 128))
+        && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.startTime is string && data.startTime.size() == 5 && data.startTime.matches('^\\d{2}:\\d{2}$')
+        && data.endTime is string && data.endTime.size() == 5 && data.endTime.matches('^\\d{2}:\\d{2}$')
+        && (!('location' in data) || (data.location is string && data.location.size() <= 150))
+        && (!('googleEventId' in data) || (data.googleEventId is string && data.googleEventId.size() <= 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNote(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'content', 'pinned', 'tags', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'content', 'subjectId', 'pinned', 'tags', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.content is string && data.content.size() <= 50000
+        && (!('subjectId' in data) || (data.subjectId is string && data.subjectId.size() <= 128))
+        && data.pinned is bool
+        && data.tags is list && data.tags.size() <= 15
+        && (data.tags.size() == 0 || data.tags[0] is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudyFile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'mimeType', 'sizeBytes', 'storagePath', 'downloadURL', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'mimeType', 'sizeBytes', 'subjectId', 'storagePath', 'downloadURL', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 150
+        && data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 15728640
+        && (!('subjectId' in data) || (data.subjectId is string && data.subjectId.size() <= 128))
+        && data.storagePath is string && data.storagePath.size() >= 1 && data.storagePath.size() <= 400
+        && data.downloadURL is string && data.downloadURL.size() >= 1 && data.downloadURL.size() <= 2000 && data.downloadURL.matches('^https://.*')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFocusSession(data, userId) {
+      return data.keys().hasAll(['userId', 'startTime', 'endTime', 'durationMinutes', 'sessionType', 'completed', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'subjectId', 'assignmentId', 'startTime', 'endTime', 'durationMinutes', 'sessionType', 'completed', 'createdAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && (!('subjectId' in data) || (data.subjectId is string && data.subjectId.size() <= 128))
+        && (!('assignmentId' in data) || (data.assignmentId is string && data.assignmentId.size() <= 128))
+        && data.startTime is string && data.startTime.size() >= 1 && data.startTime.size() <= 64
+        && data.endTime is string && data.endTime.size() >= 1 && data.endTime.size() <= 64
+        && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 300
+        && data.sessionType is string && data.sessionType in ['focus', 'break']
+        && data.completed is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data, userId) {
+      return data.keys().hasAll(['userId', 'type', 'title', 'body', 'read', 'linkType', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'type', 'title', 'body', 'read', 'linkType', 'linkId', 'createdAt'])
+        && data.userId is string && data.userId == userId && data.userId == request.auth.uid
+        && data.type is string && data.type in ['new_assignment', 'upcoming_deadline', 'overdue_task', 'classroom_invite', 'new_comment', 'assigned_task', 'group_activity']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.body is string && data.body.size() <= 500
+        && data.read is bool
+        && data.linkType is string && data.linkType in ['task', 'group_task', 'group', 'calendar', 'none']
+        && (!('linkId' in data) || (data.linkId is string && data.linkId.size() <= 200))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidGroup(data) {
+      return data.keys().hasAll(['name', 'ownerId', 'inviteCode', 'memberCount', 'maxMembers', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'description', 'ownerId', 'inviteCode', 'memberCount', 'maxMembers', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && isValidId(data.ownerId)
+        && isValidInviteCode(data.inviteCode)
+        && data.memberCount is int && data.memberCount >= 1 && data.memberCount <= 50
+        && data.maxMembers is int && data.maxMembers == 50
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroupMember(data, groupId, memberId) {
+      return data.keys().hasAll(['userId', 'groupId', 'displayName', 'role', 'joinedAt', 'lastActiveAt'])
+        && data.keys().hasOnly(['userId', 'groupId', 'displayName', 'photoURL', 'role', 'joinedViaCode', 'joinedAt', 'lastActiveAt'])
+        && data.userId is string && data.userId == memberId
+        && data.groupId is string && data.groupId == groupId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('joinedViaCode' in data) || (data.joinedViaCode is string && data.joinedViaCode.size() <= 10))
+        && data.role is string && data.role in ['owner', 'admin', 'member']
+        && data.joinedAt is timestamp
+        && data.lastActiveAt is timestamp;
+    }
+
+    function isValidGroupTask(data, groupId) {
+      return data.keys().hasAll(['groupId', 'title', 'dueDate', 'dueTime', 'priority', 'status', 'assigneeIds', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['groupId', 'title', 'description', 'dueDate', 'dueTime', 'priority', 'status', 'assigneeIds', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.groupId is string && data.groupId == groupId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('description' in data) || (data.description is string && data.description.size() <= 4000))
+        && data.dueDate is string && data.dueDate.size() <= 10 && data.dueDate.matches('^(|\\d{4}-\\d{2}-\\d{2})$')
+        && data.dueTime is string && data.dueTime.size() <= 5 && data.dueTime.matches('^(|\\d{2}:\\d{2})$')
+        && data.priority is string && data.priority in ['low', 'medium', 'high']
+        && data.status is string && data.status in ['not_started', 'in_progress', 'completed']
+        && data.assigneeIds is list && data.assigneeIds.size() <= 50
+        && (data.assigneeIds.size() == 0 || data.assigneeIds[0] is string)
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTaskComment(data, groupId, taskId) {
+      return data.keys().hasAll(['groupId', 'taskId', 'authorId', 'authorName', 'content', 'edited', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['groupId', 'taskId', 'authorId', 'authorName', 'authorPhotoURL', 'content', 'parentCommentId', 'edited', 'createdAt', 'updatedAt'])
+        && data.groupId is string && data.groupId == groupId
+        && data.taskId is string && data.taskId == taskId
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && (!('authorPhotoURL' in data) || (data.authorPhotoURL is string && data.authorPhotoURL.size() <= 500))
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+        && (!('parentCommentId' in data) || (data.parentCommentId is string && data.parentCommentId.size() <= 128))
+        && data.edited is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroupInvite(data) {
+      return data.keys().hasAll(['groupId', 'groupName', 'createdBy', 'active', 'createdAt'])
+        && data.keys().hasOnly(['groupId', 'groupName', 'createdBy', 'active', 'createdAt'])
+        && isValidId(data.groupId)
+        && data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 120
+        && isValidId(data.createdBy)
+        && data.active is bool
+        && data.createdAt is timestamp;
+    }
+
+    // ---- User Private Collections ----
+    match /users/{userId} {
+      allow list: if false;
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'photoURL', 'theme', 'language', 'timezone',
+          'defaultFocusMinutes', 'defaultBreakMinutes', 'notificationPrefs', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      match /memberships/{groupId} {
+        allow get: if isValidId(userId) && isValidId(groupId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(groupId)
+          && isValidUserMembership(incoming(), userId, groupId)
+          && incoming().joinedAt == request.time
+          && existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(userId))
+          && incoming().role == getAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(userId)).data.role;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(groupId)
+          && isValidUserMembership(incoming(), userId, groupId)
+          && incoming().userId == existing().userId
+          && incoming().groupId == existing().groupId
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['groupName', 'role']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(groupId);
+      }
+
+      match /subjects/{subjectId} {
+        allow get: if isValidId(userId) && isValidId(subjectId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(subjectId)
+          && isValidSubject(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(subjectId)
+          && isValidSubject(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'code', 'teacher', 'color', 'icon', 'description', 'schedule', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(subjectId);
+      }
+
+      match /tasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(taskId)
+          && isValidTask(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(taskId)
+          && isValidTask(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'subjectId', 'assignmentType', 'dueDate', 'dueTime',
+            'priority', 'status', 'estimatedMinutes', 'scope', 'attachments', 'subtasks',
+            'completedAt', 'googleTaskId', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(taskId);
+      }
+
+      match /events/{eventId} {
+        allow get: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(eventId)
+          && isValidCalendarEvent(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(eventId)
+          && isValidCalendarEvent(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'eventType', 'subjectId', 'date', 'startTime', 'endTime',
+            'location', 'googleEventId', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(eventId);
+      }
+
+      match /notes/{noteId} {
+        allow get: if isValidId(userId) && isValidId(noteId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(noteId)
+          && isValidNote(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(noteId)
+          && isValidNote(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'content', 'subjectId', 'pinned', 'tags', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(noteId);
+      }
+
+      match /files/{fileId} {
+        allow get: if isValidId(userId) && isValidId(fileId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(fileId)
+          && isValidStudyFile(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(fileId)
+          && isValidStudyFile(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['subjectId']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(fileId);
+      }
+
+      match /focusSessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(sessionId)
+          && isValidFocusSession(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(sessionId);
+      }
+
+      match /notifications/{notificationId} {
+        allow get: if isValidId(userId) && isValidId(notificationId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(notificationId)
+          && isValidNotification(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(notificationId)
+          && isValidNotification(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(notificationId);
+      }
+    }
+
+    // ---- Collaborative Classrooms ----
+    match /groupInvites/{inviteCode} {
+      allow list: if false;
+      allow get: if isSignedIn() && isValidInviteCode(inviteCode);
+      allow create: if isVerified()
+        && isValidInviteCode(inviteCode)
+        && isValidGroupInvite(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          isGroupAdminOrOwner(incoming().groupId)
+          || (
+            existsAfter(/databases/$(database)/documents/groups/$(incoming().groupId))
+            && getAfter(/databases/$(database)/documents/groups/$(incoming().groupId)).data.ownerId == request.auth.uid
+          )
+        );
+      allow update: if isVerified()
+        && isValidInviteCode(inviteCode)
+        && isValidGroupInvite(incoming())
+        && incoming().groupId == existing().groupId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['active', 'groupName'])
+        && isGroupAdminOrOwner(existing().groupId);
+      allow delete: if isVerified()
+        && isValidInviteCode(inviteCode)
+        && isGroupAdminOrOwner(existing().groupId);
+    }
+
+    match /groups/{groupId} {
+      allow list: if false;
+      allow get: if isValidId(groupId) && isGroupMember(groupId);
+      allow create: if isVerified()
+        && isValidId(groupId)
+        && isValidGroup(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().memberCount == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)).data.role == 'owner';
+      allow update: if isVerified()
+        && isValidId(groupId)
+        && isValidGroup(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().maxMembers == existing().maxMembers
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Owner/Admin edits classroom metadata
+          (
+            isGroupAdminOrOwner(groupId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'inviteCode', 'updatedAt'])
+          )
+          // Action: New member joins (atomic with member doc creation, strictly +1 up to 50)
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt'])
+            && incoming().memberCount == existing().memberCount + 1
+            && existing().memberCount < 50
+            && !exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))
+          )
+          // Action: Member leaves or is removed (strictly -1, must be leaving self or admin/owner)
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt'])
+            && incoming().memberCount == existing().memberCount - 1
+            && existing().memberCount > 1
+            && isGroupMember(groupId)
+            && (!existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isGroupAdminOrOwner(groupId))
+          )
+        );
+      allow delete: if isVerified() && isValidId(groupId) && isGroupOwner(groupId);
+
+      match /members/{memberId} {
+        allow get: if isValidId(groupId) && isValidId(memberId) && isGroupMember(groupId);
+        allow list: if isGroupMember(groupId) && resource.data.groupId == groupId;
+        allow create: if isVerified()
+          && isValidId(groupId)
+          && isValidId(memberId)
+          && memberId == request.auth.uid
+          && isValidGroupMember(incoming(), groupId, memberId)
+          && incoming().joinedAt == request.time
+          && incoming().lastActiveAt == request.time
+          && (
+            // Founder creating their own owner record atomically with the group
+            (
+              incoming().role == 'owner'
+              && !exists(/databases/$(database)/documents/groups/$(groupId))
+              && getAfter(/databases/$(database)/documents/groups/$(groupId)).data.ownerId == request.auth.uid
+            )
+            // Joining an existing group via invite code (must prove active invite code, 'member' role, within cap)
+            || (
+              incoming().role == 'member'
+              && ('joinedViaCode' in incoming())
+              && exists(/databases/$(database)/documents/groups/$(groupId))
+              && incoming().joinedViaCode == get(/databases/$(database)/documents/groups/$(groupId)).data.inviteCode
+              && get(/databases/$(database)/documents/groups/$(groupId)).data.memberCount < 50
+              && exists(/databases/$(database)/documents/groupInvites/$(incoming().joinedViaCode))
+              && get(/databases/$(database)/documents/groupInvites/$(incoming().joinedViaCode)).data.active == true
+              && get(/databases/$(database)/documents/groupInvites/$(incoming().joinedViaCode)).data.groupId == groupId
+              && getAfter(/databases/$(database)/documents/groups/$(groupId)).data.memberCount == get(/databases/$(database)/documents/groups/$(groupId)).data.memberCount + 1
+            )
+          );
+        allow update: if isVerified()
+          && isValidId(groupId)
+          && isValidId(memberId)
+          && isValidGroupMember(incoming(), groupId, memberId)
+          && incoming().userId == existing().userId
+          && incoming().groupId == existing().groupId
+          && incoming().joinedAt == existing().joinedAt
+          && isGroupMember(groupId)
+          && (
+            // Action: Self updates displayName/photoURL/lastActiveAt
+            (
+              memberId == request.auth.uid
+              && incoming().lastActiveAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'lastActiveAt'])
+            )
+            // Action: Owner promotes/demotes another member between 'member' and 'admin'
+            || (
+              isGroupOwner(groupId)
+              && memberId != request.auth.uid
+              && existing().role != 'owner'
+              && incoming().role in ['admin', 'member']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role'])
+            )
+          );
+        allow delete: if isVerified()
+          && isValidId(groupId)
+          && isValidId(memberId)
+          && isGroupMember(groupId)
+          && (
+            // Leave group (non-owner)
+            (memberId == request.auth.uid && existing().role != 'owner')
+            // Owner removes any non-owner (or own record while deleting group)
+            || (isGroupOwner(groupId) && (existing().role != 'owner' || !existsAfter(/databases/$(database)/documents/groups/$(groupId))))
+            // Admin removes regular member
+            || (groupMemberRole(groupId) == 'admin' && existing().role == 'member')
+          );
+      }
+
+      match /tasks/{taskId} {
+        allow get: if isValidId(groupId) && isValidId(taskId) && isGroupMember(groupId);
+        allow list: if isGroupMember(groupId) && resource.data.groupId == groupId;
+        allow create: if isVerified()
+          && isValidId(groupId)
+          && isValidId(taskId)
+          && isValidGroupTask(incoming(), groupId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isGroupMember(groupId);
+        allow update: if isVerified()
+          && isValidId(groupId)
+          && isValidId(taskId)
+          && isValidGroupTask(incoming(), groupId)
+          && incoming().groupId == existing().groupId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdByName == existing().createdByName
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isGroupMember(groupId)
+          && (
+            // Tier 1: Owner, Admin, or Creator edits assignment details
+            (
+              (isGroupAdminOrOwner(groupId) || existing().createdBy == request.auth.uid)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'description', 'dueDate', 'dueTime', 'priority', 'status', 'assigneeIds', 'updatedAt'
+              ])
+            )
+            // Tier 2: Assignee (or member on unassigned task) updates status only
+            || (
+              (request.auth.uid in existing().assigneeIds || existing().assigneeIds.size() == 0)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerified()
+          && isValidId(groupId)
+          && isValidId(taskId)
+          && isGroupMember(groupId)
+          && (isGroupAdminOrOwner(groupId) || existing().createdBy == request.auth.uid);
+
+        match /comments/{commentId} {
+          allow get: if isValidId(groupId) && isValidId(taskId) && isValidId(commentId) && isGroupMember(groupId);
+          allow list: if isGroupMember(groupId) && resource.data.groupId == groupId && resource.data.taskId == taskId;
+          allow create: if isVerified()
+            && isValidId(groupId)
+            && isValidId(taskId)
+            && isValidId(commentId)
+            && isValidTaskComment(incoming(), groupId, taskId)
+            && incoming().authorId == request.auth.uid
+            && incoming().edited == false
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && isGroupMember(groupId)
+            && exists(/databases/$(database)/documents/groups/$(groupId)/tasks/$(taskId));
+          allow update: if isVerified()
+            && isValidId(groupId)
+            && isValidId(taskId)
+            && isValidId(commentId)
+            && isValidTaskComment(incoming(), groupId, taskId)
+            && incoming().groupId == existing().groupId
+            && incoming().taskId == existing().taskId
+            && incoming().authorId == existing().authorId
+            && incoming().authorName == existing().authorName
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().edited == true
+            && isGroupMember(groupId)
+            && existing().authorId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'edited', 'updatedAt']);
+          allow delete: if isVerified()
+            && isValidId(groupId)
+            && isValidId(taskId)
+            && isValidId(commentId)
+            && isGroupMember(groupId)
+            && (existing().authorId == request.auth.uid || isGroupAdminOrOwner(groupId));
+        }
+      }
+    }
+  }
+}
