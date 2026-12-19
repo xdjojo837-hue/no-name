@@ -215,6 +215,8 @@ test('Validation helpers reject unsafe URLs, oversized/disallowed files, and inv
   assert.equal(validateSubjectInput({ name: 'Math', color: '#8B6B52' }), null);
 
   assert.equal(validateUploadFile({ name: 'notes.pdf', size: 1024, type: 'application/pdf' }).valid, true);
+  assert.equal(validateUploadFile({ name: 'homework.docx', size: 1024, type: 'application/octet-stream' }).valid, true);
+  assert.equal(validateUploadFile({ name: 'outline.txt', size: 512, type: '' }).valid, true);
   assert.equal(validateUploadFile({ name: 'evil.exe', size: 1024, type: 'application/octet-stream' }).valid, false);
   assert.equal(validateUploadFile({ name: 'huge.pdf', size: 20 * 1024 * 1024, type: 'application/pdf' }).valid, false);
   assert.equal(formatFileSize(1536), '1.5 KB');

@@ -269,7 +269,7 @@ export function EventModal({ open, onClose, editingEvent, defaultDate, subjects 
           </button>
         )}
 
-        <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-4">
           {editingEvent ? (
             <button type="button" onClick={() => void handleDelete()} disabled={saving} className={BTN_DANGER}>
               <Trash2 className="h-4 w-4" aria-hidden="true" />

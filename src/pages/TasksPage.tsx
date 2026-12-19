@@ -151,11 +151,11 @@ export function TasksPage({ tasks, subjects, loading, onAddTask, onOpenTask, onE
 
   const grouped = useMemo(() => {
     if (view !== 'bySubject' && view !== 'byPriority') return null;
-    const groups = new Map<string, { label: string; color?: string; items: typeof filtered }>();
+    const groups = new Map<string, { key: string; label: string; color?: string; items: typeof filtered }>();
 
     if (view === 'byPriority') {
       for (const p of ['high', 'medium', 'low'] as PriorityLevel[]) {
-        groups.set(p, { label: t.tasks.priority[p], items: [] });
+        groups.set(p, { key: p, label: t.tasks.priority[p], items: [] });
       }
       for (const entry of filtered) {
         groups.get(entry.task.priority)?.items.push(entry);
@@ -168,6 +168,7 @@ export function TasksPage({ tasks, subjects, loading, onAddTask, onOpenTask, onE
       const key = subj?.id ?? '__none__';
       if (!groups.has(key)) {
         groups.set(key, {
+          key,
           label: subj ? subj.name : t.common.noSubject,
           color: subj?.color,
           items: [],
@@ -175,7 +176,7 @@ export function TasksPage({ tasks, subjects, loading, onAddTask, onOpenTask, onE
       }
       groups.get(key)!.items.push(entry);
     }
-    return Array.from(groups.values()).sort((a, b) => a.label.localeCompare(b.label));
+    return Array.from(groups.values()).sort((a, b) => a.label.localeCompare(b.label) || a.key.localeCompare(b.key));
   }, [view, filtered, subjectMap, t]);
 
   const hasActiveFilters =
@@ -434,7 +435,7 @@ export function TasksPage({ tasks, subjects, loading, onAddTask, onOpenTask, onE
       ) : grouped ? (
         <div className="space-y-6">
           {grouped.map((group) => (
-            <section key={group.label} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+            <section key={group.key} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
               <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)]/35 px-5 py-3">
                 <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
                   {group.color && <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: group.color }} />}

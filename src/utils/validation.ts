@@ -54,7 +54,8 @@ export function validateUploadFile(file: { name: string; size: number; type: str
   }
   const lower = file.name.toLowerCase();
   const hasAllowedExt = ALLOWED_UPLOAD_EXTENSIONS.some((ext) => lower.endsWith(ext));
-  const hasAllowedMime = file.type ? ALLOWED_UPLOAD_MIMES.has(file.type) : hasAllowedExt;
+  const mime = (file.type || '').trim().toLowerCase().split(';')[0] ?? '';
+  const hasAllowedMime = !mime || mime === 'application/octet-stream' ? hasAllowedExt : ALLOWED_UPLOAD_MIMES.has(mime);
   if (!hasAllowedExt || !hasAllowedMime) {
     return {
       valid: false,

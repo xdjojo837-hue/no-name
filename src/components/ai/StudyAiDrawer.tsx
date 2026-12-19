@@ -174,10 +174,18 @@ export function StudyAiDrawer({ open, onClose, subjects }: Props) {
 
   useEffect(() => stopVoiceSession, [stopVoiceSession]);
 
-  const schedulePcmAudio = useCallback((base64: string) => {
+  const createAudioContext = (preferredRate: number): AudioContext => {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    try {
+      return new AudioCtx({ sampleRate: preferredRate });
+    } catch {
+      return new AudioCtx();
+    }
+  };
+
+  const schedulePcmAudio = useCallback((base64: string) => {
     if (!playCtxRef.current) {
-      playCtxRef.current = new AudioCtx({ sampleRate: 24000 });
+      playCtxRef.current = createAudioContext(24000);
     }
     const ctx = playCtxRef.current;
     if (ctx.state === 'suspended') {
@@ -264,8 +272,7 @@ export function StudyAiDrawer({ open, onClose, subjects }: Props) {
         }
         if (msg.type === 'ready') {
           setVoiceStatus('ready');
-          const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-          const micCtx = new AudioCtx({ sampleRate: 16000 });
+          const micCtx = createAudioContext(16000);
           if (micCtx.state === 'suspended') {
             void micCtx.resume();
           }
@@ -280,7 +287,11 @@ export function StudyAiDrawer({ open, onClose, subjects }: Props) {
             if (voiceAttemptRef.current !== attemptId || ws.readyState !== WebSocket.OPEN) return;
             const input = ev.inputBuffer.getChannelData(0);
             const pcm16k = downsampleTo16k(input, micCtx.sampleRate);
-            ws.send(JSON.stringify({ audio: floatToPcm16Base64(pcm16k) }));
+            try {
+              ws.send(JSON.stringify({ audio: floatToPcm16Base64(pcm16k) }));
+            } catch {
+              // socket transitioned while sending audio frame
+            }
           };
 
           source.connect(processor);
@@ -403,7 +414,7 @@ export function StudyAiDrawer({ open, onClose, subjects }: Props) {
         </div>
 
         {/* Tabs */}
-        <div className="flex items-center gap-6 border-b border-[var(--border-subtle)] px-6">
+        <div className="flex items-center gap-5 overflow-x-auto border-b border-[var(--border-subtle)] px-6">
           {(
             [
               ['search', t.studyAi.searchTab, Search],
@@ -418,7 +429,7 @@ export function StudyAiDrawer({ open, onClose, subjects }: Props) {
                 if (tab === 'voice' && id !== 'voice') stopVoiceSession();
                 setTab(id);
               }}
-              className={`inline-flex items-center gap-1.5 border-b-2 py-3 text-sm font-medium whitespace-nowrap cursor-pointer ${
+              className={`inline-flex shrink-0 items-center gap-1.5 border-b-2 py-3 text-sm font-medium whitespace-nowrap cursor-pointer ${
                 tab === id
                   ? 'border-[var(--brand)] text-[var(--text-primary)]'
                   : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -457,9 +468,9 @@ export function StudyAiDrawer({ open, onClose, subjects }: Props) {
                   maxLength={1000}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={t.studyAi.searchPlaceholder}
-                  className={INPUT_CLS}
+                  className={`${INPUT_CLS} min-w-0 flex-1`}
                 />
-                <button type="submit" disabled={searchLoading || !searchQuery.trim()} className={BTN_PRIMARY}>
+                <button type="submit" disabled={searchLoading || !searchQuery.trim()} className={`${BTN_PRIMARY} shrink-0`}>
                   {searchLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
                   <span>{t.common.search}</span>
                 </button>

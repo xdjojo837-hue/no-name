@@ -36,7 +36,7 @@ import type { DocSummaryResult, Note, StudyFile, Subject } from '../types/models
 import { ALLOWED_UPLOAD_EXTENSIONS, LIMITS } from '../utils/constants';
 import { formatRelativeTimestamp } from '../utils/dates';
 import { BTN_DANGER, BTN_PRIMARY, BTN_SECONDARY, INPUT_CLS, LABEL_CLS, SELECT_CLS } from '../utils/ui';
-import { formatFileSize, isSafeExternalUrl, validateUploadFile } from '../utils/validation';
+import { formatFileSize, isSafeExternalUrl, isValidDateInput, validateUploadFile } from '../utils/validation';
 import { EmptyState, MarkdownView } from '../components/common/Primitives';
 
 const VOICES = ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr'] as const;
@@ -75,6 +75,9 @@ export function NotesPage({
   const [dirty, setDirty] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
   const deletingRef = useRef(false);
+  const savingNoteRef = useRef(false);
+  const activeNoteIdRef = useRef<string | null>(null);
+  const ttsRequestRef = useRef(0);
 
   // TTS state
   const [ttsVoice, setTtsVoice] = useState<(typeof VOICES)[number]>('Kore');
@@ -131,6 +134,9 @@ export function NotesPage({
   const selectedNote = notes.find((n) => n.id === selectedNoteId) ?? null;
 
   useEffect(() => {
+    activeNoteIdRef.current = selectedNote?.id ?? null;
+    ttsRequestRef.current += 1;
+    setTtsLoading(null);
     if (!selectedNote) {
       setDraftTitle('');
       setDraftContent('');
@@ -174,7 +180,9 @@ export function NotesPage({
   };
 
   const handleSaveNote = async (silent = false) => {
-    if (!user || !selectedNote || !dirty || deletingRef.current) return;
+    if (!user || !selectedNote || !dirty || deletingRef.current || savingNoteRef.current) return;
+    const targetNoteId = selectedNote.id;
+    savingNoteRef.current = true;
     setSavingNote(true);
     try {
       const tags = draftTags
@@ -182,19 +190,22 @@ export function NotesPage({
         .map((s) => s.trim())
         .filter(Boolean)
         .slice(0, LIMITS.maxTags);
-      await updateNote(user.uid, selectedNote.id, {
+      await updateNote(user.uid, targetNoteId, {
         title: draftTitle.trim() || (lang === 'th' ? 'โน้ตไม่มีชื่อ' : 'Untitled Note'),
         content: draftContent,
         subjectId: draftSubjectId,
         tags,
       });
-      setDirty(false);
+      if (activeNoteIdRef.current === targetNoteId) {
+        setDirty(false);
+      }
       if (!silent) notify(lang === 'th' ? 'บันทึกโน้ตแล้ว' : 'Note saved.', 'success');
     } catch (err) {
       if (!deletingRef.current) {
         notify(formatFriendlyFirestoreError(err), 'error');
       }
     } finally {
+      savingNoteRef.current = false;
       setSavingNote(false);
     }
   };
@@ -240,6 +251,9 @@ export function NotesPage({
       setTtsError(lang === 'th' ? 'กรุณาเขียนเนื้อหาในโน้ตก่อน' : 'Add some note content first.');
       return;
     }
+    const reqId = ttsRequestRef.current + 1;
+    ttsRequestRef.current = reqId;
+    const targetNoteId = activeNoteIdRef.current;
     setTtsLoading(mode);
     setTtsError(null);
     try {
@@ -249,14 +263,18 @@ export function NotesPage({
         voice: ttsVoice,
         language: lang,
       });
+      if (ttsRequestRef.current !== reqId || activeNoteIdRef.current !== targetNoteId) return;
       if (ttsUrlRef.current) URL.revokeObjectURL(ttsUrlRef.current);
       const url = URL.createObjectURL(new Blob([wavBlob], { type: 'audio/wav' }));
       ttsUrlRef.current = url;
       setTtsUrl(url);
     } catch (err) {
+      if (ttsRequestRef.current !== reqId || activeNoteIdRef.current !== targetNoteId) return;
       setTtsError(err instanceof Error ? err.message : 'Speech synthesis failed.');
     } finally {
-      setTtsLoading(null);
+      if (ttsRequestRef.current === reqId) {
+        setTtsLoading(null);
+      }
     }
   };
 
@@ -789,12 +807,12 @@ export function NotesPage({
                   value={docQuestion}
                   onChange={(e) => setDocQuestion(e.target.value)}
                   placeholder={t.notes.analyzeQuestionPlaceholder}
-                  className={INPUT_CLS}
+                  className={`${INPUT_CLS} min-w-0 flex-1`}
                 />
                 <button
                   type="submit"
                   disabled={analyzing !== null || !docQuestion.trim()}
-                  className={BTN_SECONDARY}
+                  className={`${BTN_SECONDARY} shrink-0`}
                 >
                   {analyzing === 'qa' ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                   <span>{t.notes.analyzeQa}</span>
@@ -847,7 +865,7 @@ export function NotesPage({
                             onClick={() =>
                               onCreateTaskFromDoc({
                                 title: d.title,
-                                dueDate: /^\d{4}-\d{2}-\d{2}$/.test(d.dueDate) ? d.dueDate : '',
+                                dueDate: d.dueDate && isValidDateInput(d.dueDate) ? d.dueDate : '',
                                 description: d.notes,
                                 subtasks: docSummary.suggestedSubtasks,
                               })

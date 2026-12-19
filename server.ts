@@ -20,6 +20,7 @@ import {
   hasGeminiApiKey,
   mapGeminiError,
 } from './server/gemini.ts';
+import { parseModelJson, resolveEffectiveDocMime } from './server/utils.ts';
 
 function getCliArg(name: string): string | undefined {
   const flag = `--${name}`;
@@ -56,28 +57,26 @@ function recordMusicOwner(interactionId: string, uid: string): void {
   }
 }
 
-const ALLOWED_DOC_MIMES = new Set([
-  'application/pdf',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'text/plain',
-]);
-
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 15 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => {
-    if (ALLOWED_DOC_MIMES.has(file.mimetype)) {
+    if (resolveEffectiveDocMime(file.originalname, file.mimetype)) {
       cb(null, true);
     } else {
       cb(new Error('Unsupported file format. Allowed: PDF, DOCX, XLSX, PPTX, PNG, JPG, WEBP, TXT.'));
     }
   },
 });
+
+function safeWsSend(ws: WebSocket, payload: Record<string, unknown>): void {
+  if (ws.readyState !== 1) return;
+  try {
+    ws.send(JSON.stringify(payload));
+  } catch {
+    // ignore send errors on closing sockets
+  }
+}
 
 function isSafeHttpUrl(raw: string): boolean {
   try {
@@ -257,15 +256,21 @@ app.post(
       const langNote = language === 'th' ? 'Respond in clear Thai.' : 'Respond in clear English.';
       const contentBlocks: Array<Record<string, unknown>> = [];
 
-      if (file.mimetype === 'text/plain') {
+      const effectiveMime = resolveEffectiveDocMime(file.originalname, file.mimetype);
+      if (!effectiveMime) {
+        res.status(400).json({ error: 'Unsupported file format. Allowed: PDF, DOCX, XLSX, PPTX, PNG, JPG, WEBP, TXT.' });
+        return;
+      }
+
+      if (effectiveMime === 'text/plain') {
         const textBody = file.buffer.toString('utf8').slice(0, 100_000);
         contentBlocks.push({ type: 'text', text: `Document filename: ${file.originalname}\n\n${textBody}` });
       } else {
         const base64 = file.buffer.toString('base64');
-        const blockType = file.mimetype.startsWith('image/') ? 'image' : 'document';
+        const blockType = effectiveMime.startsWith('image/') ? 'image' : 'document';
         contentBlocks.push({
           type: blockType,
-          mime_type: file.mimetype,
+          mime_type: effectiveMime,
           data: base64,
         });
       }
@@ -316,9 +321,12 @@ app.post(
           },
         });
 
-        const rawJson = interaction.output_text?.trim() || '{}';
-        const parsed = JSON.parse(rawJson);
-        res.json({ mode: 'summary', fileName: file.originalname, result: parsed });
+        const parsedJson = parseModelJson<Record<string, unknown>>(interaction.output_text);
+        if (!parsedJson.ok || !parsedJson.value || typeof parsedJson.value !== 'object' || Array.isArray(parsedJson.value)) {
+          res.status(502).json({ error: 'Could not parse the document summary response. Please try again.' });
+          return;
+        }
+        res.json({ mode: 'summary', fileName: file.originalname, result: parsedJson.value });
         return;
       }
 
@@ -537,12 +545,17 @@ app.post('/api/gemini/tts', requireFirebaseAuth, async (req: AuthenticatedReques
       },
     });
 
-    const lines = JSON.parse(scriptInteraction.output_text?.trim() || '[]') as Array<{
-      speaker: 'Alex' | 'Sam';
-      line: string;
-    }>;
-    const validLines = lines
-      .filter((l) => (l.speaker === 'Alex' || l.speaker === 'Sam') && typeof l.line === 'string' && l.line.trim())
+    const parsedScript = parseModelJson<Array<{ speaker?: unknown; line?: unknown }>>(scriptInteraction.output_text);
+    const rawLines = parsedScript.ok && Array.isArray(parsedScript.value) ? parsedScript.value : [];
+    const validLines = rawLines
+      .filter(
+        (l): l is { speaker: 'Alex' | 'Sam'; line: string } =>
+          Boolean(l) &&
+          typeof l === 'object' &&
+          (l.speaker === 'Alex' || l.speaker === 'Sam') &&
+          typeof l.line === 'string' &&
+          l.line.trim().length > 0,
+      )
       .slice(0, 10);
 
     if (validLines.length === 0) {
@@ -681,8 +694,12 @@ wss.on('connection', (clientWs: WebSocket) => {
 
   const authTimer = setTimeout(() => {
     if (!authenticated && !closing) {
-      clientWs.send(JSON.stringify({ type: 'error', error: 'Authentication timed out.' }));
-      clientWs.close(1008, 'Auth timeout');
+      safeWsSend(clientWs, { type: 'error', error: 'Authentication timed out.' });
+      try {
+        clientWs.close(1008, 'Auth timeout');
+      } catch {
+        // ignore close error
+      }
     }
   }, 8000);
 
@@ -714,15 +731,24 @@ wss.on('connection', (clientWs: WebSocket) => {
 
     if (!authenticated) {
       if (parsed.type !== 'auth' || typeof parsed.idToken !== 'string') {
-        clientWs.send(JSON.stringify({ type: 'error', error: 'First message must authenticate.' }));
-        clientWs.close(1008, 'Unauthorized');
+        safeWsSend(clientWs, { type: 'error', error: 'First message must authenticate.' });
+        try {
+          clientWs.close(1008, 'Unauthorized');
+        } catch {
+          // ignore
+        }
         return;
       }
       try {
         const user = await verifyFirebaseIdToken(parsed.idToken);
+        if (closing) return;
         if (!user || !user.emailVerified) {
-          clientWs.send(JSON.stringify({ type: 'error', error: 'Invalid or expired session.' }));
-          clientWs.close(1008, 'Unauthorized');
+          safeWsSend(clientWs, { type: 'error', error: 'Invalid or expired session.' });
+          try {
+            clientWs.close(1008, 'Unauthorized');
+          } catch {
+            // ignore
+          }
           return;
         }
         authenticated = true;
@@ -743,7 +769,7 @@ wss.on('connection', (clientWs: WebSocket) => {
         }${subjectContext ? ` Current subject: ${subjectContext}.` : ''}`;
 
         const liveAi = getLiveAi();
-        session = await liveAi.live.connect({
+        const connectedSession = await liveAi.live.connect({
           model: 'gemini-4-live',
           config: {
             responseModalities: [Modality.AUDIO],
@@ -759,50 +785,61 @@ wss.on('connection', (clientWs: WebSocket) => {
               if (clientWs.readyState !== 1) return;
               const content = message.serverContent;
               if (content?.inputTranscription?.text) {
-                clientWs.send(
-                  JSON.stringify({ type: 'inputTranscript', text: content.inputTranscription.text }),
-                );
+                safeWsSend(clientWs, { type: 'inputTranscript', text: content.inputTranscription.text });
               }
               if (content?.outputTranscription?.text) {
-                clientWs.send(
-                  JSON.stringify({ type: 'outputTranscript', text: content.outputTranscription.text }),
-                );
+                safeWsSend(clientWs, { type: 'outputTranscript', text: content.outputTranscription.text });
               }
               for (const part of content?.modelTurn?.parts ?? []) {
                 if (part.inlineData?.data) {
-                  clientWs.send(JSON.stringify({ type: 'audio', audio: part.inlineData.data }));
+                  safeWsSend(clientWs, { type: 'audio', audio: part.inlineData.data });
                 }
               }
               if (content?.interrupted) {
-                clientWs.send(JSON.stringify({ type: 'interrupted' }));
+                safeWsSend(clientWs, { type: 'interrupted' });
               }
               if (content?.turnComplete) {
-                clientWs.send(JSON.stringify({ type: 'turnComplete' }));
+                safeWsSend(clientWs, { type: 'turnComplete' });
               }
             },
             onerror: (err) => {
               if (clientWs.readyState === 1) {
                 const msg = err instanceof Error ? err.message : 'Live voice connection error.';
-                clientWs.send(JSON.stringify({ type: 'error', error: msg }));
+                safeWsSend(clientWs, { type: 'error', error: msg });
               }
             },
             onclose: () => {
               if (!closing && clientWs.readyState === 1) {
-                clientWs.send(JSON.stringify({ type: 'closed' }));
-                clientWs.close();
+                safeWsSend(clientWs, { type: 'closed' });
+                try {
+                  clientWs.close();
+                } catch {
+                  // ignore
+                }
               }
             },
           },
         });
 
-        if (clientWs.readyState === 1) {
-          clientWs.send(JSON.stringify({ type: 'ready' }));
+        if (closing) {
+          try {
+            connectedSession.close();
+          } catch {
+            // ignore close errors
+          }
+          return;
         }
+        session = connectedSession;
+        safeWsSend(clientWs, { type: 'ready' });
       } catch (err) {
         const mapped = mapGeminiError(err);
         if (clientWs.readyState === 1) {
-          clientWs.send(JSON.stringify({ type: 'error', error: mapped.message }));
-          clientWs.close(1011, 'Live setup failed');
+          safeWsSend(clientWs, { type: 'error', error: mapped.message });
+          try {
+            clientWs.close(1011, 'Live setup failed');
+          } catch {
+            // ignore
+          }
         }
         cleanup();
       }
@@ -810,14 +847,18 @@ wss.on('connection', (clientWs: WebSocket) => {
     }
 
     if (!session) return;
-    if (typeof parsed.audio === 'string' && parsed.audio.length > 0) {
-      session.sendRealtimeInput({
-        audio: { data: parsed.audio, mimeType: 'audio/pcm;rate=16000' },
-      });
-    } else if (typeof parsed.text === 'string' && parsed.text.trim().length > 0) {
-      session.sendRealtimeInput({
-        text: parsed.text.trim().slice(0, 1500),
-      });
+    try {
+      if (typeof parsed.audio === 'string' && parsed.audio.length > 0) {
+        session.sendRealtimeInput({
+          audio: { data: parsed.audio, mimeType: 'audio/pcm;rate=16000' },
+        });
+      } else if (typeof parsed.text === 'string' && parsed.text.trim().length > 0) {
+        session.sendRealtimeInput({
+          text: parsed.text.trim().slice(0, 1500),
+        });
+      }
+    } catch {
+      cleanup();
     }
   });
 });

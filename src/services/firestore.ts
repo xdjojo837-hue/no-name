@@ -241,31 +241,33 @@ export async function updateSubject(
 export async function deleteSubjectSafely(uid: string, subjectId: string): Promise<void> {
   const path = `users/${uid}/subjects/${subjectId}`;
   try {
-    // Unlink subjectId from tasks, notes, events, and files without deleting unrelated records
+    // Unlink subjectId from tasks, notes, events, and files in chunked batches
     const targets: Array<{ col: string; hasUpdatedAt: boolean }> = [
       { col: 'tasks', hasUpdatedAt: true },
       { col: 'notes', hasUpdatedAt: true },
       { col: 'events', hasUpdatedAt: true },
       { col: 'files', hasUpdatedAt: false },
     ];
-    const batch = writeBatch(db);
+    let batch = writeBatch(db);
     let ops = 0;
     for (const target of targets) {
       const q = query(
         collection(db, 'users', uid, target.col),
         where('ownerId', '==', uid),
         where('subjectId', '==', subjectId),
-        limit(100),
       );
       const snap = await getDocs(q);
       for (const d of snap.docs) {
-        if (ops < 450) {
-          batch.update(
-            d.ref,
-            target.hasUpdatedAt ? { subjectId: '', updatedAt: serverTimestamp() } : { subjectId: '' },
-          );
-          ops += 1;
+        if (ops >= 400) {
+          await batch.commit();
+          batch = writeBatch(db);
+          ops = 0;
         }
+        batch.update(
+          d.ref,
+          target.hasUpdatedAt ? { subjectId: '', updatedAt: serverTimestamp() } : { subjectId: '' },
+        );
+        ops += 1;
       }
     }
     batch.delete(doc(db, 'users', uid, 'subjects', subjectId));
@@ -674,6 +676,7 @@ export async function uploadStudyFile(uid: string, file: File, subjectId: string
     });
     return docRef.id;
   } catch (err) {
+    await deleteObject(sRef).catch(() => undefined);
     handleFirestoreError(err, OperationType.CREATE, `users/${uid}/files/${docRef.id}`);
   }
 }
@@ -1161,13 +1164,20 @@ export async function joinClassroomByCode(profile: UserProfile, rawCode: string)
     memberCount: increment(1),
     updatedAt: serverTimestamp(),
   });
-  batch.set(membershipRef, {
-    userId: profile.uid,
-    groupId,
-    groupName: sanitizeString(groupName, LIMITS.groupName),
-    role: 'member',
-    joinedAt: serverTimestamp(),
-  });
+  if (existingMembership.exists()) {
+    batch.update(membershipRef, {
+      groupName: sanitizeString(groupName, LIMITS.groupName),
+      role: 'member',
+    });
+  } else {
+    batch.set(membershipRef, {
+      userId: profile.uid,
+      groupId,
+      groupName: sanitizeString(groupName, LIMITS.groupName),
+      role: 'member',
+      joinedAt: serverTimestamp(),
+    });
+  }
 
   try {
     await batch.commit();

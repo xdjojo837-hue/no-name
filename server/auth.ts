@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
+import { getJwtExpMs } from './utils.ts';
 
 export interface VerifiedUser {
   uid: string;
@@ -81,6 +82,7 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedUs
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ idToken }),
+    signal: AbortSignal.timeout(8000),
   });
 
   if (!response.ok) {
@@ -101,8 +103,13 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedUs
     emailVerified: Boolean(account.emailVerified),
   };
 
-  pruneCache();
-  tokenCache.set(key, { user, expiresAt: Date.now() + CACHE_TTL_MS });
+  const now = Date.now();
+  const jwtExpMs = getJwtExpMs(idToken);
+  const expiresAt = jwtExpMs ? Math.min(now + CACHE_TTL_MS, jwtExpMs) : now + CACHE_TTL_MS;
+  if (expiresAt > now) {
+    pruneCache();
+    tokenCache.set(key, { user, expiresAt });
+  }
   return user;
 }
 

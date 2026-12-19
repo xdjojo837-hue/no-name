@@ -59,7 +59,7 @@ import {
   priorityTextClass,
   SELECT_CLS,
 } from '../utils/ui';
-import { isValidInviteCodeFormat } from '../utils/validation';
+import { isValidDateInput, isValidInviteCodeFormat, isValidTimeInput } from '../utils/validation';
 import { Avatar } from '../components/common/Avatar';
 import { Modal } from '../components/common/Modal';
 import { EmptyState } from '../components/common/Primitives';
@@ -194,14 +194,15 @@ export function ClassroomPage({ memberships }: Props) {
   const handleJoinClassroom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
-    if (!isValidInviteCodeFormat(inviteInput)) {
+    const trimmedCode = inviteInput.trim().toUpperCase();
+    if (!isValidInviteCodeFormat(trimmedCode)) {
       setModalError(lang === 'th' ? 'กรุณากรอกรหัสเชิญ 6–10 ตัวอักษร' : 'Enter a valid 6–10 character code.');
       return;
     }
     setSubmitting(true);
     setModalError(null);
     try {
-      const groupId = await joinClassroomByCode(profile, inviteInput);
+      const groupId = await joinClassroomByCode(profile, trimmedCode);
       setJoinOpen(false);
       setInviteInput('');
       setSelectedGroupId(groupId);
@@ -287,6 +288,14 @@ export function ClassroomPage({ memberships }: Props) {
     if (!profile || !group) return;
     if (!taskTitle.trim()) {
       setModalError(lang === 'th' ? 'กรุณากรอกชื่องาน' : 'Task title is required.');
+      return;
+    }
+    if (!isValidDateInput(taskDueDate)) {
+      setModalError(lang === 'th' ? 'วันที่ครบกำหนดไม่ถูกต้อง' : 'Due date must be a valid YYYY-MM-DD date.');
+      return;
+    }
+    if (taskDueDate && !isValidTimeInput(taskDueTime)) {
+      setModalError(lang === 'th' ? 'เวลาครบกำหนดไม่ถูกต้อง' : 'Due time must use HH:mm format.');
       return;
     }
     setSubmitting(true);
@@ -551,7 +560,15 @@ export function ClassroomPage({ memberships }: Props) {
                 </p>
                 <button
                   type="button"
-                  onClick={() => user && void removeStaleMembership(user.uid, selectedGroupId)}
+                  onClick={async () => {
+                    if (!user) return;
+                    try {
+                      await removeStaleMembership(user.uid, selectedGroupId);
+                      notify(lang === 'th' ? 'นำออกจากรายการแล้ว' : 'Removed from your list.', 'success');
+                    } catch (err) {
+                      notify(formatFriendlyFirestoreError(err), 'error');
+                    }
+                  }}
                   className={BTN_SECONDARY}
                 >
                   {lang === 'th' ? 'นำออกจากรายการของฉัน' : 'Remove from my list'}

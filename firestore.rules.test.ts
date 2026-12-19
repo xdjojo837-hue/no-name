@@ -82,3 +82,9 @@ test('shared task updates separate creator/admin tier from assignee status-only 
   assert.match(rules, /affectedKeys\(\)\.hasOnly\(\['status', 'updatedAt'\]\)/);
   assert.match(rules, /request\.auth\.uid in existing\(\)\.assigneeIds/);
 });
+
+test('re-joining classroom updates existing membership doc to satisfy immutable joinedAt rule', () => {
+  const firestoreSvc = fs.readFileSync(path.join(root, 'src/services/firestore.ts'), 'utf8');
+  assert.match(rules, /incoming\(\)\.joinedAt == existing\(\)\.joinedAt[\s\S]*affectedKeys\(\)\.hasOnly\(\['groupName', 'role'\]\)/);
+  assert.match(firestoreSvc, /if \(existingMembership\.exists\(\)\)\s*\{\s*batch\.update\(membershipRef,/);
+});

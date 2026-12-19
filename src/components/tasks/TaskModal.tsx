@@ -126,7 +126,15 @@ export function TaskModal({ open, onClose, editingTask, prefill, subjects, onSav
       setError(lang === 'th' ? 'กรุณาใส่ลิงก์ที่ขึ้นต้นด้วย https:// หรือ http://' : 'Attachment link must start with https:// or http://');
       return;
     }
-    if (attachments.length >= LIMITS.maxAttachments) return;
+    if (attachments.length >= LIMITS.maxAttachments) {
+      notify(
+        lang === 'th'
+          ? `แนบลิงก์ได้สูงสุด ${LIMITS.maxAttachments} รายการ`
+          : `Maximum ${LIMITS.maxAttachments} attachment links.`,
+        'error',
+      );
+      return;
+    }
     const name = newLinkName.trim().slice(0, 120) || url.replace(/^https?:\/\//, '').slice(0, 60);
     setAttachments((prev) => [...prev, { id: makeLocalId('att'), name, url: url.slice(0, 1000), mimeType: 'text/uri-list' }]);
     setNewLinkName('');
@@ -169,7 +177,7 @@ export function TaskModal({ open, onClose, editingTask, prefill, subjects, onSav
       setPriority(suggestedPriority);
     }
     const suggestedSubjKey = answers.suggested_subject?.choice;
-    if (suggestedSubjKey && suggestedSubjKey !== 'none' && subjectKeyToName[suggestedSubjKey]) {
+    if (suggestedSubjKey && suggestedSubjKey !== 'none' && suggestedSubjKey !== 'other' && subjectKeyToName[suggestedSubjKey]) {
       const matchedName = subjectKeyToName[suggestedSubjKey];
       const matched = subjects.find((s) => s.name === matchedName);
       if (matched) setSubjectId(matched.id);
@@ -324,7 +332,9 @@ export function TaskModal({ open, onClose, editingTask, prefill, subjects, onSav
                     </span>
                   </div>
                 )}
-                {triageResult.answers.suggested_subject && triageResult.answers.suggested_subject.choice !== 'none' && (
+                {triageResult.answers.suggested_subject &&
+                  triageResult.answers.suggested_subject.choice !== 'none' &&
+                  triageResult.answers.suggested_subject.choice !== 'other' && (
                   <div>
                     <span className="text-[var(--text-muted)] block">{t.tasks.fields.subject}</span>
                     <span className="font-semibold text-[var(--text-primary)] truncate block">

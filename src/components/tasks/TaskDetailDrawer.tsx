@@ -302,25 +302,27 @@ export function TaskDetailDrawer({ task, subjects, onClose, onEdit, onStartFocus
             ) : (
               <ul className="mt-3 divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
                 {task.subtasks.map((st) => (
-                  <li key={st.id} className="flex items-start gap-3 py-2.5">
-                    <input
-                      type="checkbox"
-                      checked={st.completed}
-                      onChange={(e) => {
-                        const next = task.subtasks.map((item) =>
-                          item.id === st.id ? { ...item, completed: e.target.checked } : item,
-                        );
-                        void handlePatch({ subtasks: next });
-                      }}
-                      className="mt-0.5 h-4 w-4 accent-[var(--brand)] rounded cursor-pointer"
-                    />
-                    <span
-                      className={`text-sm leading-snug ${
-                        st.completed ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {st.title}
-                    </span>
+                  <li key={st.id} className="py-2.5">
+                    <label className="flex items-start gap-3 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={st.completed}
+                        onChange={(e) => {
+                          const next = task.subtasks.map((item) =>
+                            item.id === st.id ? { ...item, completed: e.target.checked } : item,
+                          );
+                          void handlePatch({ subtasks: next });
+                        }}
+                        className="mt-0.5 h-4 w-4 accent-[var(--brand)] rounded cursor-pointer shrink-0"
+                      />
+                      <span
+                        className={`text-sm leading-snug ${
+                          st.completed ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {st.title}
+                      </span>
+                    </label>
                   </li>
                 ))}
               </ul>

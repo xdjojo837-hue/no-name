@@ -22,8 +22,8 @@ export function SettingsPage() {
   const { notify, confirm } = useToast();
 
   const [displayName, setDisplayName] = useState(profile?.displayName ?? '');
-  const [focusMin, setFocusMin] = useState(profile?.defaultFocusMinutes ?? 25);
-  const [breakMin, setBreakMin] = useState(profile?.defaultBreakMinutes ?? 5);
+  const [focusMin, setFocusMin] = useState(String(profile?.defaultFocusMinutes ?? 25));
+  const [breakMin, setBreakMin] = useState(String(profile?.defaultBreakMinutes ?? 5));
   const [savingProfile, setSavingProfile] = useState(false);
   const [savingFocus, setSavingFocus] = useState(false);
   const [browserPerm, setBrowserPerm] = useState<string>(() =>
@@ -33,8 +33,8 @@ export function SettingsPage() {
   useEffect(() => {
     if (!profile) return;
     setDisplayName(profile.displayName);
-    setFocusMin(profile.defaultFocusMinutes);
-    setBreakMin(profile.defaultBreakMinutes);
+    setFocusMin(String(profile.defaultFocusMinutes));
+    setBreakMin(String(profile.defaultBreakMinutes));
   }, [profile]);
 
   if (!profile) return null;
@@ -77,6 +77,8 @@ export function SettingsPage() {
     e.preventDefault();
     const f = Math.max(1, Math.min(180, Math.round(Number(focusMin) || 25)));
     const b = Math.max(1, Math.min(60, Math.round(Number(breakMin) || 5)));
+    setFocusMin(String(f));
+    setBreakMin(String(b));
     setSavingFocus(true);
     try {
       await saveProfilePatch({ defaultFocusMinutes: f, defaultBreakMinutes: b });
@@ -243,7 +245,7 @@ export function SettingsPage() {
               min={1}
               max={180}
               value={focusMin}
-              onChange={(e) => setFocusMin(Number(e.target.value))}
+              onChange={(e) => setFocusMin(e.target.value)}
               className={`${INPUT_CLS} w-32 tabular-nums`}
             />
           </div>
@@ -255,7 +257,7 @@ export function SettingsPage() {
               min={1}
               max={60}
               value={breakMin}
-              onChange={(e) => setBreakMin(Number(e.target.value))}
+              onChange={(e) => setBreakMin(e.target.value)}
               className={`${INPUT_CLS} w-32 tabular-nums`}
             />
           </div>

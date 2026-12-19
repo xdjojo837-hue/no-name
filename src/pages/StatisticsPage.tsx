@@ -133,9 +133,9 @@ export function StatisticsPage({ tasks, subjects, sessions }: Props) {
             onChange={(e) => setSheetInput(e.target.value)}
             placeholder={t.statistics.sheetUrlPlaceholder}
             aria-label={t.statistics.sheetUrlPlaceholder}
-            className={`${INPUT_CLS} flex-1`}
+            className={`${INPUT_CLS} min-w-0 flex-1`}
           />
-          <button type="button" disabled={exporting} onClick={() => void handleExportSheets()} className={BTN_PRIMARY}>
+          <button type="button" disabled={exporting} onClick={() => void handleExportSheets()} className={`${BTN_PRIMARY} shrink-0`}>
             {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSpreadsheet className="h-4 w-4" />}
             <span>{exporting ? t.statistics.exporting : t.statistics.exportSheets}</span>
           </button>
